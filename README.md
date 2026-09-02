@@ -4,21 +4,30 @@ ZERO(F1TENTH)의 `particle_filter` 위치추정 연산을 위한 FPGA 가속기 
 이번 학기 디지털 회로설계 수업과 연계해서 진행하는 개인 프로젝트 — ZERO 팀
 레포(`~/zero/src`)와는 완전히 별개, git 미포함.
 
-**현재 상태 (2026-09-02): v1(센서모델)·v2(레이마칭, EDT 최적화)·v3(결합) 완료,
-Vivado 합성으로 실측까지 마쳤고, arbiter 기반 BRAM 공유로 파티클을 1→8개까지
-BRAM 추가비용 0으로 늘리는 데 성공했다(합성 3회 전부 BRAM 39/50, 동일 칩).**
+**현재 상태 (2026-09-02): v1(센서모델)·v2(레이마칭, EDT 최적화)·v3(결합)·v4
+(온칩 CORDIC 방향생성기) 전부 완료, 8-way 전체를 post-route까지 합성 실측
+했고, 실제 ZERO 소프트웨어(500파티클) 대비 처음으로 진짜 역전을 실측으로
+확인했다 — 노트북 CPU 기준 12.6%, Jetson Orin Nano 추정 기준 약 2.09배(52%)
+빠름. 검증도 cocotb 기반 랜덤화 테스트 6종(`verify/`)까지 갖춰짐.**
 
 ## 핵심 아이디어
 
 원본 소프트웨어는 파티클 하나의 점수를 "라이다 빔 60개의 확률을 곱해서"
-계산한다. 이 프로젝트는 그 계산 전체(레이마칭 + 센서모델 평가)를 **곱셈기
-없이** RTL로 옮긴다 — 확률을 log 영역에 저장해 곱을 덧셈으로 바꾸고
-(`sensor_pe`), 주소 계산은 시프트-덧셈으로(`addr_gen`), 레이마칭의 가변
-스텝은 배럴 시프터로(`ray_march_edt`) 대체한다.
+계산한다. 이 프로젝트는 그 계산 전체(방향벡터 생성 + 레이마칭 + 센서모델
+평가)를 **곱셈기 없이** RTL로 옮긴다 — 삼각함수는 CORDIC(시프트-덧셈
+반복)으로, 확률은 log 영역에 저장해 곱을 덧셈으로 바꾸고(`sensor_pe`),
+주소 계산은 시프트-덧셈으로(`addr_gen`), 레이마칭의 가변 스텝은 배럴
+시프터로(`ray_march_edt`) 대체한다.
 
 ```
-파티클 위치 + LiDAR 관측(r_obs) × 60빔
+Jetson: 파티클 위치(x0,y0) + theta(랩 안 된 원본) + LiDAR 관측(r_obs)×60빔
         │
+        ▼
+  theta_wrap + angle_wrap   theta를 [-pi,pi]로 감고 빔별 상대각 더함(순수 덧셈)
+        │
+        ▼
+  cordic_sincos_full   CORDIC(시프트-덧셈 반복, 곱셈기 없음) → dx,dy
+        │  (다음 빔 방향 계산을 이번 빔 레이마칭과 겹쳐 미리 끝내둠 — prefetch)
         ▼
   ray_march_edt   거리장(EDT) 기반, 곱셈기 없음 → 기대거리 d
         │
@@ -35,29 +44,81 @@ BRAM 추가비용 0으로 늘리는 데 성공했다(합성 3회 전부 BRAM 39/
   sensor_pe       룩업값 누적(곱셈기 없음) → 파티클 log-weight
 ```
 
-## 수치 결과 (Vivado ML Standard, Arty A7-35T `xc7a35ticsg324-1L`, 무료 라이선스 대상 — 보드 없이 합성만)
+**왜 CORDIC이 필요했나**: 처음엔 Jetson이 dx,dy(빔 방향벡터)를 미리
+계산해 FPGA로 스트리밍하는 인터페이스였는데, 이 삼각함수 계산 자체가
+Jetson에서 0.782ms나 걸려서 FPGA가 벌어놓은 속도 이득을 그대로 잡아먹는
+게 드러남(500파티클×60빔 실측). 그래서 그 계산을 FPGA 안으로 옮김 —
+그 결과 Jetson→FPGA로 넘어가는 데이터도 133KB/프레임(빔마다 dx,dy
+스트리밍) → **4.95KB/프레임(27배 가벼움)**으로 줄어듦(이제 파티클당
+pose+theta 한 번, 결과 weight 한 번만 오가면 됨).
 
-| 구성 | BRAM(50개 중) | LUT(20800개 중) | DSP | WNS(100MHz 제약, 합성 기준 추정치) | 병렬 지연시간(빔8개 기준) |
-|---|---|---|---|---|---|
-| 파티클 1개(테이블 전용 소유) | 39 (78%) | 6.40% | 0 | -2.594ns(합성 추정 ≈79MHz) → **post-route 실측 -2.370ns(≈80.8MHz, 오히려 더 좋음)** | — |
-| 독립 테이블로 2개 이상 병렬 | **156(2개분) — 예산초과, 합성 실패** | — | — | — | 1520 ns(시뮬만, 이 칩엔 못 들어감) |
-| `arbiter2`로 2개가 테이블 공유 | 39 (78%, 동일) | 13.07% | 0 | -2.594ns(동일) | 1310 ns |
-| `arbiter4`로 4개가 테이블 공유 | 39 (78%, 동일) | 25.88% | 0 | -2.594ns(동일) | 1540 ns(+1.3%) |
-| `arbiter8`로 8개가 테이블 공유 | **39 (78%, 동일)** | 51.77% | 0 | -2.438ns(거의 동일) | **1660 ns** |
+## ECHO(FPGA) vs ZERO(소프트웨어) — 실제 ZERO 프레임 500파티클 실측
 
-DSP(하드 곱셈기)는 다섯 구성 전부 0개(post-route에서도 재확인) — "곱셈기
-없는 설계" 원칙이 실증됨. **BRAM은 1→8개 전부 39/50으로 동일** — 병목이
-처음부터 끝까지 테이블 하나였고, 중재로 완전히 해소됨. 타이밍은 1~4개는
-WNS=-2.594ns(post-synth 추정)로 완전히 같고, 8개는 -2.438ns로 소폭 다름 —
-최악경로 상세로 재확인한 결과 **새 병목이 아니라 같은 크리티컬 패스
-(`ray_march_edt`의 배럴 시프터, `y_reg`→`x_reg`)가 설계 규모에 따라 미세하게
-다른 게이트 조합으로 매핑된 것**(로직레벨 12~13단, 데이터경로 지연 12.0~12.2ns
-근처로 사실상 동일). 파티클 1개는 **post-route까지 확인**했고 post-synth
-추정치보다 오히려 살짝 나은 결과(-2.370ns)가 나왔음 — 아직 2~8개 구성은
-post-route 미실시. LUT는 8개에서 51.77%까지 올라와 더
-늘리면 LUT가 먼저 병목이 될 가능성이 있음. 자세한 실패 원인(왜 진짜
-듀얼포트 공유는 안 통했는지)과 전체 로그는 [`progress.md`](progress.md)의
-2026-09-02 항목 참고.
+| 구성 | 사이클 | 클럭(post-route 실측) | 시간 | ZERO(1.428ms) 대비 |
+|---|---|---|---|---|
+| 외부 dx,dy(Jetson 전처리 0.782ms 포함) | 72,289 | 79.0MHz | 1.697ms | 19% 느림 |
+| 온칩 dgen, 8-way(θ wrap 포함, 최종) | 98,116 | 78.64MHz | **1.248ms** | **약 12.6% 빠름** |
+| 〃, Jetson 기준(Geekbench 6 비율 추정) | 98,116 | 78.64MHz | 1.248ms vs ZERO 2.606ms | **약 52% 빠름(2.09배)** |
+
+CPU 비교는 이 개발 노트북(Core Ultra 7 258V) 실측 1.428ms 기준 — Jetson
+Orin Nano 행은 실물이 없어 공개 Geekbench 6 싱글코어 점수 비율(1.825배
+느림)로 추정한 것(방향성은 신뢰할 만하나 숫자 자체는 근사치). 통신 비용은
+정확한 RTL 포트 폭 기반 계산으로 대체(측정 아님) — 배치/DMA 전송이면
+필요 대역폭 28.1MB/s로 USB2급 이상이면 통과, UART나 파티클별 개별 전송을
+쓰면 이 여유(0.180ms)가 사라질 수 있음. 정확도(ESS/순위)는 CORDIC 버전과
+정확한 삼각함수 버전이 사실상 동일(Spearman 0.9979 vs 0.9979) — 오차는
+CORDIC이 아니라 원래부터 있던 Q9.8 양자화/EDT 근사 쪽. 상세 계산과 남은
+캐비엇은 [`progress.md`](progress.md)의 2026-09-02(이어서11~12) 항목.
+
+## 합성 자원/타이밍 (Vivado ML Standard, Arty A7-35T `xc7a35ticsg324-1L`, 무료 라이선스 대상 — 보드 없이 합성만)
+
+| 구성 | BRAM(50개 중) | LUT(20800개 중) | DSP | post-route WNS(100MHz 제약) / fMax |
+|---|---|---|---|---|
+| 파티클 1개(테이블 전용 소유) | 39 (78%) | 6.40% | 0 | -2.370ns(**80.8MHz**) |
+| 독립 테이블로 2개 이상 병렬 | **156(2개분) — 예산초과, 합성 실패** | — | — | — |
+| `arbiter2`로 2개가 테이블 공유 | 39 (78%, 동일) | 13.07% | 0 | -2.594ns(post-synth) |
+| `arbiter4`로 4개가 테이블 공유 | 39 (78%, 동일) | 25.88% | 0 | -2.594ns(post-synth) |
+| `arbiter8`로 8개가 테이블 공유(외부 dx,dy) | 39 (78%, 동일) | 51.77% | 0 | -2.653ns(**79.0MHz**) |
+| direction_gen 단독(CORDIC, θ→dx,dy) | 0 (0%) | 1.64% | 0 | **+4.119ns(양수! 여유 통과)** |
+| `arbiter8` + 온칩 dgen 8개(θ wrap 포함, 최종) | **39 (78%, 동일)** | 71.17% | 0 | -2.716ns(**78.64MHz**) |
+
+전 구성 DSP 0개(곱셈기 없는 설계 원칙이 post-route까지 실증됨). **BRAM은
+1→8개+CORDIC까지 붙여도 항상 39/50(78%)로 고정** — 처음 가설(BRAM 포트
+경합)은 arbiter 공유로 완전히 해소됐고, 8-way의 실제 병목은 배선 혼잡
+(LUT 71%까지 참)임을 확인. CORDIC 자체는 341LUT(1.64%)로 매우 저렴하고
+자체 크리티컬 패스도 얕아서(WNS 유일하게 양수) 8-way 전체 WNS를 거의
+안 깎아먹음. PE 수별 자원/타이밍 전체 데이터와 "왜 8-way가 이 칩의
+실질적 상한인지"는 [`docs/pareto_analysis.md`](docs/pareto_analysis.md).
+
+자세한 실패 원인(왜 진짜 듀얼포트 공유는 합성이 안 통했는지)과 전체
+디버깅 로그는 [`progress.md`](progress.md)의 2026-09-02 항목 참고.
+
+## 검증 환경 (`verify/`, cocotb)
+
+기존 검증(`tb/`, `.hex` 정답지 미리 생성해 대조)은 정확하지만 케이스가
+전부 고정값이었음 — [cocotb](https://www.cocotb.org/)로 무작위 입력을
+매 실행마다 그 자리에서 만들어 대조하는 환경을 추가로 구축(`verify/`).
+6개 테스트 스위트, 전부 통과:
+
+- `angle_wrap` — 무작위 3000케이스 + 경계 9케이스, 비트 단위 완전일치
+- `particle_scorer_dgen_arb` — 실제로 찾았던 데드락 버그(가변 길이 대기
+  state에서 `beam_start` 펄스를 놓치는 레이스)를 정확히 겨냥한 회귀
+- `arbiter8` — 안전성 불변식(2000사이클), 완전부하 공정성, 70% dropout
+  굶주림 없음(최대 대기 7클럭, 기준 100클럭)
+- `direction_gen`/CORDIC — theta_i 전체 [-pi,pi] 범위 랜덤 300케이스 +
+  사분면 접기 경계 14케이스
+- `ray_march_edt` 경계조건 — 전용 8x8 합성 지도로 지도 경계·max-range
+  빔 7케이스
+- req/gnt·beam_done/particle_done 프로토콜 모니터 — 무작위 grant 지연
+  하에서 핸드셰이크 계약(펄스 폭, req 해제 타이밍) 검증
+
+```bash
+~/zero/.venv/bin/pip install cocotb   # 이미 설치돼있으면 생략
+cd ~/echo/verify && ~/zero/.venv/bin/python3 run_arbiter8.py   # 예시
+```
+
+각 테스트가 뭘 검증하는지, 과정에서 잡은 버그(정답지 자체의 버그 포함)는
+[`verify/README.md`](verify/README.md).
 
 ## 빠른 시작
 
@@ -97,7 +158,6 @@ vivado -mode batch -source synth_quad_arb.tcl -log vivado_quad_arb.log
 ## 구조
 
 ```
-docs/problem_statement.md   실측 기반 문제정의·목표(반드시 먼저 읽을 것)
 progress.md                 세션별 진행 기록
 rtl/
   sensor_pe.v                센서모델 PE 1개 — 룩업+누적, 곱셈기 없음
@@ -115,6 +175,14 @@ rtl/
   particle_scorer_quad_arb.v    [v3.3] particle_scorer_arb 4개가 arbiter4(같은 프로젝트 재사용)로 single-port table_mem 하나를 시분할 — BRAM 39/50 그대로 유지
   particle_scorer_oct_arb.v     [v3.4] particle_scorer_arb 8개 + arbiter8 — 기능검증 8/8 PASS(1660ns), 합성도 완료(BRAM 39/50 동일, LUT 51.77%)
   arbiter2.v / arbiter4.v / arbiter8.v   전국AI반도체경진대회 프로젝트에서 그대로 재사용 — round-robin 중재기(안 건드림)
+  cordic_sincos.v                [v4] CORDIC 코어(회전모드, N=16 반복, [-90,90]도 안에서만 수렴)
+  cordic_sincos_full.v            [v4] 위를 사분면 접기(짝/홀함수 대칭)로 감싸 ±180도 전체로 확장 — 곱셈 없음
+  angle_wrap.v                    [v4] 파티클θ+빔 상대각을 더하고 최대 1회 ±2π 보정(순수 조합논리, 곱셈/나눗셈 없음)
+  theta_wrap.v                    [v4] angle_wrap과 달리 임의로 큰 원본 θ(랩 안 된 값)를 반복 보정으로 [-pi,pi]로 감음(FSM)
+  direction_gen.v                 [v4] angle_wrap+cordic_sincos_full+beam_angle_rom(실제 ZERO 60빔 각도) 통합 — theta+beam_id → dx,dy
+  particle_scorer_dgen.v          [v4] direction_gen을 겹침(prefetch)으로 particle_scorer에 통합(단일 파티클, 중재 없음)
+  particle_scorer_dgen_arb.v      [v4] 위 + particle_scorer_arb의 req/gnt 중재 결합 — 8-way로 묶는 단위 셀, theta_wrap 포함
+  particle_scorer_dgen_oct_arb.v  [v4, 최종] particle_scorer_dgen_arb 8개 + arbiter8 + direction_gen 8개 복제 — post-route 78.64MHz, ZERO 대비 12.6%(노트북)/약 52%(Jetson 추정) 빠름
 tb/
   tb_sensor_pe.v              PE 1개, 파이썬 정답지와 대조하는 자가검증 테스트벤치 (60빔)
   tb_sensor_pe_parallel.v     PE 2개가 듀얼포트 메모리를 공유하며 파티클 2개를 동시 처리하는지 검증
@@ -132,10 +200,22 @@ tb/
   tb_particle_scorer_pair_arb.v v3.2 — particle_scorer_pair_arb(중재 공유) 기능검증, 파티클 2개 다 PASS
   tb_particle_scorer_quad_arb.v v3.3 — particle_scorer_quad_arb(4-way 중재 공유) 기능검증, 파티클 4개 다 PASS(1540ns)
   tb_particle_scorer_oct_arb.v  v3.4 — particle_scorer_oct_arb(8-way 중재 공유) 기능검증, 파티클 8개 다 PASS(1660ns)
+  tb_cordic_sincos.v             v4 — CORDIC 코어 15/15 PASS
+  tb_cordic_sincos_full.v        v4 — 사분면 접기 포함 19/19 PASS
+  tb_angle_wrap.v                v4 — 17/17 PASS(오차 정확히 0)
+  tb_direction_gen.v             v4 — 실제 ZERO 파티클5×60빔=300케이스, 300/300 PASS
+  tb_particle_scorer_dgen.v      v4 — direction_gen 겹침 통합, 실제 데드락 버그를 여기서 발견·수정(S_WAIT_BEAM 합침)
+  tb_particle_scorer_dgen_oct_arb_realbatch.v  v4 최종 — 실제 ZERO 500파티클(63배치) 전체, theta_wrap 포함
 tools/
   gen_track_map.py             changwon map.pgm -> 지도 .hex + 파이썬으로 미리 계산한 테스트 시나리오 정답
   gen_sensor_model.py          ZERO 실제 센서모델 수식을 이식 — 룩업테이블(.hex)과 RTL 테스트벡터 생성
   gen_particle_scorer_test.py  particle_scorer 통합 테스트용 정답지(위 두 스크립트를 그대로 import해서 재사용) — 재현 방법은 위 "빠른 시작" 참고
+  gen_cordic_table.py / gen_cordic_full_table.py   CORDIC atan 테이블 + 코어/사분면접기 테스트벡터 생성
+  gen_angle_wrap_table.py      angle_wrap 테스트벡터(반올림 순서 버그를 여기서 실제로 잡음 — RTL과 같은 순서로 먼저 양자화해야 함)
+  gen_theta_wrap_table.py      theta_wrap(임의로 큰 원본 θ 반복보정) 테스트벡터
+  gen_direction_gen_test.py    direction_gen 통합 테스트벡터(실제 ZERO 60빔 각도 ROM 포함)
+  gen_dgen_batch_theta.py      실제 ZERO 500파티클을 63배치로 나눠 theta_raw hex 생성(하드웨어 배치 크기=8에 맞춤)
+  gen_dgen_accuracy_test.py    RTL의 CORDIC을 파이썬 정수 연산으로 비트단위 재현 — 500파티클 전체 재계산해 ESS/Spearman 비교(bench/cordic_recompute_001.npz 생성)
 synth/
   constraints.xdc              100MHz 클럭 제약(합성 타이밍 분석용)
   synth_v1_sanity.tcl          가장 작은 모듈(sensor_pe)로 Vivado 배치모드 파이프라인 자체를 검증
@@ -149,18 +229,33 @@ synth/
                                 particle_scorer_quad_arb(파티클 4개, 테이블 공유) 합성 — BRAM 39/50 그대로
   synth_oct_arb.tcl / util_oct_arb*.rpt / timing_oct_arb.rpt
                                 particle_scorer_oct_arb(파티클 8개, 테이블 공유) 합성 — BRAM 39/50 그대로, LUT 51.77%
+  synth_direction_gen.tcl / util_direction_gen.rpt / timing_direction_gen.rpt
+                                direction_gen 단독 합성 — LUT 1.64%/BRAM 0%/DSP 0%, WNS +4.119ns(유일하게 양수)
+  synth_dgen_oct.tcl / synth_dgen_oct_v2.tcl / util_dgen_oct*.rpt / timing_dgen_oct*.rpt
+                                8-way+온칩dgen 합성(v2가 theta_wrap 포함 최종본) — BRAM 39/50 동일, LUT 71.17%, post-route -2.716ns(78.64MHz)
 sim/
   sensor_model_log_q5_8.hex   룩업테이블 데이터
   testvec_addrs.hex           테스트용 주소 목록 (파티클 5개 x 빔 60개)
   testvec_expected.hex        파티클별 정답(log-weight)
   particle{0..7}_*.hex        particle_scorer 계열 통합 테스트용 정답지(파티클 8개분)
   changwon_occ.hex / changwon_edt_shift.hex  changwon 트랙 지도(점유격자 + EDT 배럴시프트값)
-  (전부 tools/의 세 스크립트 산출물 — 이미 커밋돼 있어 재생성 없이 바로 시뮬 가능)
+  cordic_atan.hex / beam_angles.hex / rf_b*_theta.hex  CORDIC atan 테이블 + 실제 ZERO 60빔 각도 ROM + 500파티클 배치 θ
+  (전부 tools/의 스크립트 산출물 — 이미 커밋돼 있어 재생성 없이 바로 시뮬 가능)
+verify/
+  cocotb 기반 랜덤화 검증 환경 6종(위 "검증 환경" 섹션) — 구성/실행법은
+  verify/README.md 참고
+docs/
+  problem_statement.md         실측 기반 문제정의·목표(반드시 먼저 읽을 것)
+  pareto_analysis.md           PE 수(1/2/4/8)×자원/타이밍/지연시간 종합 표, "왜 8-way가 실질적 상한인지"
+bench/
+  zero_frame_001.npz / cordic_recompute_001.npz   실제 ZERO 프레임(500파티클) + CORDIC 비트단위 재현 결과 — 정확도/ESS 비교의 기준 데이터
 ```
 
 ## 툴체인
 
 - **시뮬레이션**: Icarus Verilog(`iverilog`/`vvp`) + GTKWave — 둘 다 설치됨
+- **검증(랜덤화)**: [cocotb](https://www.cocotb.org/) 2.0.1 + Icarus 백엔드
+  (`~/zero/.venv`에 설치) — `verify/` 참고
 - **합성**: Vivado ML Standard Edition(무료, Artix-7/Zynq-7000 계열은 라이선스
   불필요) — `C:\Xilinx\Vivado\2024.1`에 설치돼 있음. 아직 실물 FPGA 보드는 없음
   (구매 계획 없음) — 합성/타이밍/자원 리포트까지가 지금 목표.
