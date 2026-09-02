@@ -72,8 +72,21 @@ cd ~/echo/verify
   DUT처럼 `sign_extend`를 안 거친 게 원인 — 이 프로젝트에서 반복적으로
   나온 "정답지도 검증 대상"이라는 패턴이 cocotb 환경에서도 재현됨.
 
-## 다음에 추가할 만한 것 (미착수)
+- `test_ray_march_edt_boundary.py` / `run_ray_march_edt_boundary.py` —
+  `ray_march_edt.v`의 경계조건(맵 가장자리, max-range 빔) 전용 테스트.
+  기존 `tb/tb_ray_march_edt.v`는 실제 changwon 트랙(400x160)에서 6가지
+  "중앙→벽" 시나리오만 검증했음 — 실제 트랙에는 원하는 자리에 정확히
+  경계 케이스를 배치하기 어려워서, 이 테스트는 **전용 합성 8x8 지도**
+  (`boundary_occ.hex`/`boundary_edt_shift.hex`, 전부 free)와 이 빌드에서만
+  `MAX_STEPS=3`으로 축소한 파라미터(cocotb `parameters=` 오버라이드)로
+  작은 지도 안에서도 세 가지 코드경로를 확실히 때림: ① 지도 가장자리
+  자유칸에서 바깥으로 쏘면(상하좌우+대각선) 딱 1스텝 만에
+  `out_of_bounds`로 걸림(지도에 그려진 벽이 아니라 지도 자체의 경계를
+  감지하는 별개 로직) ② 아예 지도 밖(x_int=-1)에서 시작하면 스텝 한 번도
+  없이 즉시 hit(dist=0) — 시작점 자체가 이미 경계 밖인 방어 로직 ③
+  지도 중앙에서 쏘면 벽도 경계도 안 만나고 MAX_STEPS 소진으로 hit=0
+  (max-range). 7/7 첫 시도에 전부 통과.
 
-- ray_march_edt의 경계조건(맵 가장자리, max-range 빔) 전용 테스트
+## 다음에 추가할 만한 것 (미착수)
 - SystemVerilog assertion 또는 cocotb 쪽 monitor로 req/gnt·beam_start/
   beam_done 핸드셰이크 프로토콜 규칙을 매 클럭 자동 검증

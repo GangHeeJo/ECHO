@@ -1401,3 +1401,42 @@ run_direction_gen.py}`.
 **verify/README.md "다음에 추가할 만한 것" 남은 항목**: ray_march_edt
 경계조건(맵 가장자리, max-range 빔) 전용 테스트, req/gnt·beam_start/
 beam_done 핸드셰이크 프로토콜을 매 클럭 자동 검증하는 assertion/monitor.
+
+## 2026-09-02 (이어서16) — ray_march_edt 경계조건(맵 가장자리, max-range) 전용 테스트
+
+**목표**: verify/README.md에 남아있던 마지막 미착수 항목 — `ray_march_edt.v`
+(거리장 기반 마칭)는 기존 `tb/tb_ray_march_edt.v`에서 실제 changwon
+트랙(400x160)의 6가지 "중앙→벽" 시나리오로만 검증돼있었음. 실제 트랙
+지도로는 "지도 가장자리에서 자유공간인 채로 바로 경계 밖으로 나가는"
+케이스나 "MAX_STEPS 소진까지 절대 아무것도 안 만나는" 케이스를 원하는
+자리에 정확히 배치하기 어려워서, 전용 합성 지도를 새로 만듦.
+
+**전용 픽스처(신규)**: `boundary_occ.hex`/`boundary_edt_shift.hex` — 8x8
+전부 free(occ=0, shift=0) 합성 지도. cocotb의 `runner.build(parameters=)`
+로 이 테스트 빌드에서만 `GRID_W=8, GRID_H=8, MAX_STEPS=3`(실제 스펙
+300과 다름 — 8칸짜리 작은 지도 안에서도 max-range 경로를 재현하려면
+MAX_STEPS를 확 줄여야 함)로 오버라이드.
+
+**`test_ray_march_edt_boundary.py`, 7케이스**:
+- A~D(상하좌우 가장자리): free 가장자리 칸에서 바깥 방향으로 쏘면 딱
+  1스텝 만에 `out_of_bounds` 걸림 — 지도에 그려진 벽(`occupied`의
+  `map_bit`)이 아니라 지도 자체의 경계(`out_of_bounds` 와이어)를 감지
+  하는 별개 코드경로를 직접 노림.
+- E(모서리 대각선): 동일하게 1스텝 만에 두 축 다 경계 밖.
+- F(시작점 자체가 이미 지도 밖, x_int=-1): 스텝 한 번도 안 가고 즉시
+  hit(dist=0) — 잘못된 입력에 대한 방어 로직 확인(실전에서 particle_filter
+  위치추정이 크게 흔들리면 이런 입력이 실제로 들어올 수 있음).
+- G(지도 중앙, 벽도 경계도 없는 방향): MAX_STEPS(3) 소진, hit=0,
+  dist=3(=MAX_STEPS) — "진짜 max-range"(경계에 부딪힌 게 아니라 스텝
+  수가 다한 것)를 벽/경계 케이스와 명확히 구분해서 확인.
+
+**결과**: 7/7 전부 첫 시도에 통과 — 손으로 미리 계산한 기대값
+(dist,hit)과 정확히 일치, 디버깅 없었음.
+
+**이번에 건드린 파일**: `verify/{README.md, test_ray_march_edt_boundary.py,
+run_ray_march_edt_boundary.py, boundary_occ.hex, boundary_edt_shift.hex}`.
+
+**verify/README.md "다음에 추가할 만한 것" 남은 항목**: req/gnt·
+beam_start/beam_done 핸드셰이크 프로토콜을 매 클럭 자동 검증하는
+assertion/monitor — 이걸로 이번 세션에서 계획했던 검증 환경 구축
+(2순위) 체크리스트 중 마지막 하나.
