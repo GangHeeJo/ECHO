@@ -1367,3 +1367,37 @@ run_arbiter8.py}`.
 랜덤화 회귀(현재는 angle_wrap만), ray_march_edt 경계조건(맵 가장자리,
 max-range 빔) 전용 테스트, req/gnt·beam_start/beam_done 핸드셰이크
 프로토콜을 매 클럭 자동 검증하는 assertion/monitor.
+
+## 2026-09-02 (이어서15) — direction_gen/CORDIC 랜덤화 회귀 테스트
+
+**목표**: verify/README.md에 남아있던 마지막 미착수 항목 중 하나 —
+지금까지 CORDIC 정확도는 `tools/gen_dgen_accuracy_test.py`로 500파티클
+x60빔을 "실측 hex 데이터 기준"으로만 확인했었음(정답지가 고정). 이번엔
+theta_i/beam_id를 매 실행마다 무작위로(전체 [-pi,pi] 범위 + quadrant-fold
+경계까지) direction_gen.v를 직접 두드리는 cocotb 테스트를 추가.
+
+**`test_direction_gen.py`**: golden model은 `gen_dgen_accuracy_test.py`의
+`cordic_core`/`cordic_full`/angle_wrap 로직을 비트 단위로 그대로 복제해
+이 파일에 self-contained로 포함(다른 cocotb 테스트들과 같은 스타일).
+theta_i 무작위 300케이스(전체 [-PI_CONST,PI_CONST] 범위) + 경계 14케이스
+(0, ±pi, ±pi/2 사분면 접기 경계 및 그 바로 옆, beam_id 0/59) — 총
+314케이스, 다른 시드 2개로 전부 통과.
+
+**🔴 실제로 잡은 버그 — 이번엔 RTL이 아니라 golden model(테스트 코드)
+쪽이었음**: 첫 실행 결과 314개 중 247개가 틀림 — 로그를 보니 got=-245인데
+expected=261899처럼, 정확히 "부호 없는 18비트로 봤을 때 같은 비트패턴"인
+쌍이 반복됨(261899 = 262144-245). 원인: `expected_dxdy()`가
+`trunc(cos_c>>8, 18)`(부호 없는 마스킹)를 그대로 리턴해서, 음수 결과가
+전부 큰 양수로 나왔던 것 — DUT의 `dx_o`/`dy_o`를 읽을 때는
+`sign_extend`를 거치는데 golden model 쪽엔 빠뜨림. `sign_extend(trunc(...),
+18)`로 감싸서 수정 → 314/314 전부 통과. **이 프로젝트에서 반복적으로
+나온 "정답지(오라클)도 검증 대상"이라는 패턴(v1 반올림 순서 버그, v3
+방향벡터 양자화 버그)이 cocotb 환경에서도 똑같이 재현됨** — RTL은
+처음부터 문제 없었음.
+
+**이번에 건드린 파일**: `verify/{README.md, test_direction_gen.py,
+run_direction_gen.py}`.
+
+**verify/README.md "다음에 추가할 만한 것" 남은 항목**: ray_march_edt
+경계조건(맵 가장자리, max-range 빔) 전용 테스트, req/gnt·beam_start/
+beam_done 핸드셰이크 프로토콜을 매 클럭 자동 검증하는 assertion/monitor.

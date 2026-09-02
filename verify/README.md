@@ -59,9 +59,21 @@ cd ~/echo/verify
   현실적 dropout(요청확률 70%, 3000사이클) 시나리오에서 굶주림(starvation)
   없음(최대 연속대기 7클럭, 기준 100클럭 이내). 3/3 전부 통과.
 
+- `test_direction_gen.py` / `run_direction_gen.py` — `direction_gen.v`
+  (angle_wrap+cordic_sincos_full+beam_angle_rom 묶음) 무작위 회귀. theta_i를
+  전체 [-pi,pi] 범위에서, beam_id를 0~59에서 무작위로 300케이스 + 경계
+  14케이스(0, ±pi, ±pi/2 사분면 접기 경계 및 그 바로 옆, beam 0/59)
+  뽑아서 dx,dy가 golden model(cordic_core/cordic_full을 파이썬으로 비트
+  단위 재현, `gen_dgen_accuracy_test.py`와 동일 로직)과 정확히 일치하는지
+  확인. 다른 시드 2개로 전부 통과(314/314). **처음 구현 시 golden model
+  쪽 버그를 실제로 잡음** — `expected_dxdy`가 `trunc()`(부호 없는 18비트
+  마스킹) 결과를 그대로 반환해서 음수 값이 전부 큰 양수(예: -245가
+  261899)로 보여 247/314가 틀리게 나왔음; RTL 문제가 아니라 골든모델이
+  DUT처럼 `sign_extend`를 안 거친 게 원인 — 이 프로젝트에서 반복적으로
+  나온 "정답지도 검증 대상"이라는 패턴이 cocotb 환경에서도 재현됨.
+
 ## 다음에 추가할 만한 것 (미착수)
 
-- direction_gen/CORDIC 자체의 랜덤화 회귀(현재는 angle_wrap만 커버)
 - ray_march_edt의 경계조건(맵 가장자리, max-range 빔) 전용 테스트
 - SystemVerilog assertion 또는 cocotb 쪽 monitor로 req/gnt·beam_start/
   beam_done 핸드셰이크 프로토콜 규칙을 매 클럭 자동 검증
