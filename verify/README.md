@@ -49,10 +49,19 @@ cd ~/echo/verify
 - `rf_b0_p{0..7}_*.hex` — 실제 ZERO 파티클 0~7의 실측 데이터(`sim/`의
   복사본, `gen_real_frame_test.py`/`gen_dgen_batch_theta.py`가 만든 것).
 
+- `test_arbiter8.py` / `run_arbiter8.py` — `arbiter8.v`(전국AI반도체경진대회
+  AER 프로젝트에서 재사용한 8-way round-robin arbiter, 이 세션 초반
+  BRAM 공유 아키텍처의 핵심 부품) 직접 스트레스 테스트. 지금까지는
+  `particle_scorer_oct_arb` 안에서 실제 트래픽을 통해서만 간접 검증됐음.
+  세 가지: ① 안전성 불변식(무작위 req 2000사이클 — 동시 2곳 승인 금지,
+  요청 안 한 곳 승인 금지, 요청 있는데 승인 없음 금지) ② 완전부하
+  공정성(8개 다 항상 요청, 64클럭=8라운드 동안 정확히 8번씩 균등 승인) ③
+  현실적 dropout(요청확률 70%, 3000사이클) 시나리오에서 굶주림(starvation)
+  없음(최대 연속대기 7클럭, 기준 100클럭 이내). 3/3 전부 통과.
+
 ## 다음에 추가할 만한 것 (미착수)
 
 - direction_gen/CORDIC 자체의 랜덤화 회귀(현재는 angle_wrap만 커버)
-- arbiter8의 fairness/starvation 무작위 스트레스 테스트
 - ray_march_edt의 경계조건(맵 가장자리, max-range 빔) 전용 테스트
 - SystemVerilog assertion 또는 cocotb 쪽 monitor로 req/gnt·beam_start/
   beam_done 핸드셰이크 프로토콜 규칙을 매 클럭 자동 검증

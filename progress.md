@@ -1305,3 +1305,65 @@ run_particle_scorer_dgen_arb.py, tb_wrapper_dgen_arb.v}` + `sim/`에서
 전용 테스트, req/gnt·beam_start/beam_done 핸드셰이크 프로토콜을 매 클럭
 자동 검증하는 assertion/monitor.
 
+
+## 2026-09-02 (이어서14) — arbiter8 fairness/starvation 스트레스 테스트
+
+**목표**: 검증 환경 구축(2순위) 계속 — 지금까지 cocotb는 angle_wrap(순수
+조합논리)과 particle_scorer_dgen_arb(데드락 회귀)만 커버했음.
+(전국AI반도체경진대회 AER 프로젝트에서 재사용한 8-way
+round-robin arbiter, 8-way BRAM 공유 아키텍처의 핵심 부품)는 지금까지
+ 안에서 실제 트래픽을 통해서만 간접적으로
+검증됐었음 — 이번엔 arbiter 자체를 직접 무작위로 스트레스 테스트.
+
+**, 3가지 테스트**:
+1. **안전성 불변식** — 무작위 req(0~255, 매 클럭 재생성) 2000사이클 동안
+   매 클럭 3가지 확인: 동시에 2곳 이상 승인 금지, 승인은 항상 요청의
+   부분집합, 요청 있으면 승인도 반드시 있어야 함(round-robin이 멈추지
+   않는지). **0건 위반.**
+2. **완전부하 공정성** — req=8'hFF 고정, 64클럭(=8라운드) 동안 8명이
+   정확히 8번씩 균등 승인받아야 함(완벽한 round-robin이면 정확히 일치).
+   **[8,8,8,8,8,8,8,8] 정확히 일치.**
+3. **현실적 dropout 상황에서 굶주림 없음** — 각 요청자 독립적으로 70%
+   확률로만 요청(3000사이클), 계속
+
+## 2026-09-02 (이어서14) — arbiter8 fairness/starvation 스트레스 테스트
+
+**목표**: 검증 환경 구축(2순위) 계속 — 지금까지 cocotb는 angle_wrap(순수
+조합논리)과 particle_scorer_dgen_arb(데드락 회귀)만 커버했음.
+`arbiter8.v`(전국AI반도체경진대회 AER 프로젝트에서 재사용한 8-way
+round-robin arbiter, 8-way BRAM 공유 아키텍처의 핵심 부품)는 지금까지
+`particle_scorer_oct_arb` 안에서 실제 트래픽을 통해서만 간접적으로
+검증됐었음 — 이번엔 arbiter 자체를 직접 무작위로 스트레스 테스트.
+
+**`test_arbiter8.py`, 3가지 테스트**:
+1. **안전성 불변식** — 무작위 req(0~255, 매 클럭 재생성) 2000사이클 동안
+   매 클럭 3가지 확인: 동시에 2곳 이상 승인 금지, 승인은 항상 요청의
+   부분집합, 요청 있으면 승인도 반드시 있어야 함(round-robin이 멈추지
+   않는지). **0건 위반.**
+2. **완전부하 공정성** — req=8'hFF 고정, 64클럭(=8라운드) 동안 8명이
+   정확히 8번씩 균등 승인받아야 함(완벽한 round-robin이면 정확히 일치).
+   **[8,8,8,8,8,8,8,8] 정확히 일치.**
+3. **현실적 dropout 상황에서 굶주림 없음** — 각 요청자 독립적으로 70%
+   확률로만 요청(3000사이클), "계속 요청 중인데 승인 못 받는" 연속
+   클럭 수의 최댓값을 추적, 기준(100클럭) 이내인지 확인. **실측 최대
+   연속대기 [6,7,7,7,6,7,7,6]클럭 — 기준의 15분의 1 수준으로 여유.**
+
+**겪은 이슈**: 처음엔 particle_scorer_dgen_arb 테스트 때처럼 `ReadOnly()`
+페이즈로 gnt를 읽었는데, "Attempting settings a value during the
+ReadOnly phase" 에러가 남 — 이번엔 다음 클럭에 바로 `req`를 다시 쓰는
+루프 구조라 문제가 됨. `gnt`는 조합논리 출력이라 `RisingEdge` 직후
+바로 읽어도 안전하므로 `ReadOnly()`를 아예 제거해서 해결(불필요한
+동기화 단계 삭제 — 사용하지도 않는 import도 같이 정리).
+
+**결론**: 3/3 전부 통과. `particle_scorer_oct_arb`(8-way particle_scorer)
+가 의존하는 arbiter8이 안전성·공정성 양쪽 다 직접 증명됨 — 지금까지
+간접 증거(정상 동작하는 트래픽에서 결과가 맞았다)에 불과했던 것이
+독립적인 정면 검증으로 보강됨.
+
+**이번에 건드린 파일**: `verify/{README.md, test_arbiter8.py,
+run_arbiter8.py}`.
+
+**남은 것(verify/README.md 갱신)**: direction_gen/CORDIC 자체의
+랜덤화 회귀(현재는 angle_wrap만), ray_march_edt 경계조건(맵 가장자리,
+max-range 빔) 전용 테스트, req/gnt·beam_start/beam_done 핸드셰이크
+프로토콜을 매 클럭 자동 검증하는 assertion/monitor.
