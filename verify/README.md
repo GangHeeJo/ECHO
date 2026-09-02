@@ -87,6 +87,22 @@ cd ~/echo/verify
   지도 중앙에서 쏘면 벽도 경계도 안 만나고 MAX_STEPS 소진으로 hit=0
   (max-range). 7/7 첫 시도에 전부 통과.
 
+- `test_protocol_monitor.py` / `run_protocol_monitor.py` —
+  `particle_scorer_dgen_arb.v`의 req/gnt(공유 table_mem 포트 중재)·
+  beam_done/particle_done 핸드셰이크가 인터페이스 계약을 매 클럭 지키는지
+  자동 검증하는 모니터. 지금까지의 테스트들은 "최종 weight_o가 정답과
+  맞는가"만 봤음(맞으려면 프로토콜이 사실 지켜져야 하니 간접 검증은
+  됐지만) — 이건 프로토콜 자체를 직접 본다. gnt를 항상 즉시 주지 않고
+  매 요청마다 무작위 0~3클럭 지연을 줘서 req가 실제로 gnt를 기다리는
+  상황을 만든 뒤, 매 클럭 불변식 확인: ① beam_done/particle_done은
+  항상 정확히 1클럭짜리 펄스(연속 2클럭 하이 금지) ② gnt 받은 바로
+  다음 클럭엔 req가 반드시 0(승인된 요청을 계속 들고 있으면 안 됨)
+  ③ 파티클 1개 처리 동안 beam_done 펄스 개수가 정확히 NUM_RAYS(60)번.
+  다른 시드 2개로 전부 통과(60/60 펄스, 위반 0건).
+
 ## 다음에 추가할 만한 것 (미착수)
-- SystemVerilog assertion 또는 cocotb 쪽 monitor로 req/gnt·beam_start/
-  beam_done 핸드셰이크 프로토콜 규칙을 매 클럭 자동 검증
+
+(2026-09-02 세션에서 계획했던 검증 환경 구축 체크리스트는 여기까지 —
+angle_wrap/particle_scorer_dgen_arb 데드락 회귀/arbiter8 fairness·
+starvation/direction_gen CORDIC 랜덤화/ray_march_edt 경계조건/req·gnt·
+beam_done 프로토콜 모니터, 총 6개 모두 완료.)

@@ -1440,3 +1440,42 @@ run_ray_march_edt_boundary.py, boundary_occ.hex, boundary_edt_shift.hex}`.
 beam_start/beam_done 핸드셰이크 프로토콜을 매 클럭 자동 검증하는
 assertion/monitor — 이걸로 이번 세션에서 계획했던 검증 환경 구축
 (2순위) 체크리스트 중 마지막 하나.
+
+## 2026-09-02 (이어서17) — req/gnt·beam_done/particle_done 프로토콜 모니터, 검증환경 체크리스트 완료
+
+**목표**: verify/README.md의 마지막 미착수 항목 — 지금까지의 cocotb
+테스트들은 전부 "최종 weight_o가 정답과 맞는가"만 봤음(프로토콜이
+실제로 지켜져야 그 값이 맞을 수 있으니 간접 검증은 됐지만, 프로토콜
+자체를 직접 보여준 적은 없었음). `particle_scorer_dgen_arb.v`의 req/gnt
+(공유 table_mem 포트 중재)·beam_done/particle_done 핸드셰이크를 매 클럭
+직접 감시하는 모니터를 추가.
+
+**설계**: gnt를 항상 즉시 주는 대신(기존 `tb_wrapper_dgen_arb.v`처럼
+`gnt=1'b1` 고정) 매 요청마다 무작위 0~3클럭 지연을 준 뒤 1클럭만 gnt를
+주는 `gnt_driver` 코루틴을 새로 작성 — req가 실제로 gnt를 기다리는
+현실적인 상황(공유 자원 경합)을 강제로 만들어야 타이밍 계약을 의미
+있게 시험할 수 있음. `table_data`는 프로토콜과 무관한 더미 상수(100)만
+흘림 — weight_o 정확성은 이미 다른 테스트가 담당.
+
+**`test_protocol_monitor.py`, 매 클럭 확인하는 3가지 불변식**:
+1. beam_done/particle_done은 항상 정확히 1클럭짜리 펄스(연속 2클럭
+   하이 금지)
+2. gnt를 받은 바로 다음 클럭엔 req가 반드시 0이어야 함(승인된 요청을
+   계속 들고 있으면 안 됨 — 중재기는 매 클럭 req만 보고 재중재하므로,
+   req가 안 내려가면 같은 요청이 중복 승인된 것처럼 보일 위험)
+3. particle_start~particle_done 한 사이클 동안 beam_done 펄스 개수가
+   정확히 NUM_RAYS(60)번(빔을 빼먹거나 중복 카운트하지 않는지 — 기존
+   데드락 회귀 테스트가 "weight 정확성"으로 간접 확인하던 걸 "펄스
+   개수"로 직접 확인)
+
+**결과**: 다른 시드 2개(20260902, 9001)로 전부 통과 — 60/60 beam_done
+펄스, 위반 0건. 무작위 grant 지연(0~3클럭)을 걸어도 req/gnt 타이밍
+계약이 안 깨짐을 실증.
+
+**이번에 건드린 파일**: `verify/{README.md, test_protocol_monitor.py,
+run_protocol_monitor.py}`.
+
+**이걸로 verify/README.md에 있던 검증 환경 구축(2순위) 체크리스트
+전부 완료**: angle_wrap, particle_scorer_dgen_arb 데드락 회귀, arbiter8
+fairness/starvation, direction_gen CORDIC 랜덤화, ray_march_edt 경계조건,
+req/gnt·beam_done 프로토콜 모니터 — 총 6개 cocotb 테스트 스위트.
