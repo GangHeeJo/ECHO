@@ -1310,26 +1310,6 @@ run_particle_scorer_dgen_arb.py, tb_wrapper_dgen_arb.v}` + `sim/`에서
 
 **목표**: 검증 환경 구축(2순위) 계속 — 지금까지 cocotb는 angle_wrap(순수
 조합논리)과 particle_scorer_dgen_arb(데드락 회귀)만 커버했음.
-(전국AI반도체경진대회 AER 프로젝트에서 재사용한 8-way
-round-robin arbiter, 8-way BRAM 공유 아키텍처의 핵심 부품)는 지금까지
- 안에서 실제 트래픽을 통해서만 간접적으로
-검증됐었음 — 이번엔 arbiter 자체를 직접 무작위로 스트레스 테스트.
-
-**, 3가지 테스트**:
-1. **안전성 불변식** — 무작위 req(0~255, 매 클럭 재생성) 2000사이클 동안
-   매 클럭 3가지 확인: 동시에 2곳 이상 승인 금지, 승인은 항상 요청의
-   부분집합, 요청 있으면 승인도 반드시 있어야 함(round-robin이 멈추지
-   않는지). **0건 위반.**
-2. **완전부하 공정성** — req=8'hFF 고정, 64클럭(=8라운드) 동안 8명이
-   정확히 8번씩 균등 승인받아야 함(완벽한 round-robin이면 정확히 일치).
-   **[8,8,8,8,8,8,8,8] 정확히 일치.**
-3. **현실적 dropout 상황에서 굶주림 없음** — 각 요청자 독립적으로 70%
-   확률로만 요청(3000사이클), 계속
-
-## 2026-09-02 (이어서14) — arbiter8 fairness/starvation 스트레스 테스트
-
-**목표**: 검증 환경 구축(2순위) 계속 — 지금까지 cocotb는 angle_wrap(순수
-조합논리)과 particle_scorer_dgen_arb(데드락 회귀)만 커버했음.
 `arbiter8.v`(전국AI반도체경진대회 AER 프로젝트에서 재사용한 8-way
 round-robin arbiter, 8-way BRAM 공유 아키텍처의 핵심 부품)는 지금까지
 `particle_scorer_oct_arb` 안에서 실제 트래픽을 통해서만 간접적으로
