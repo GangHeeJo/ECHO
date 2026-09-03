@@ -1459,3 +1459,73 @@ run_protocol_monitor.py}`.
 전부 완료**: angle_wrap, particle_scorer_dgen_arb 데드락 회귀, arbiter8
 fairness/starvation, direction_gen CORDIC 랜덤화, ray_march_edt 경계조건,
 req/gnt·beam_done 프로토콜 모니터 — 총 6개 cocotb 테스트 스위트.
+
+## 2026-09-03 — ESS 격차 원인 정밀 분리: 두 용의자 무죄, 진범 추적은 데이터 신뢰성 문제로 미완
+
+**배경**: 지난 세션(2026-09-02 이어서12) 끝에 "ESS 격차(23.5% vs 63.5%)는
+Q9.8 양자화+march_edt 근사 때문"이라고 적어뒀던 게 실은 **확인 안 하고
+그럴듯해서 지목한 추정**이었음 — 이번 세션에서 실제로 분리해봄.
+
+**`tools/gen_dgen_precision_ablation.py`(신규)**: 세 변형 A(float dx,dy+
+정밀 1칸 march)/B(Q9.8양자화+정밀march)/C(Q9.8양자화+march_edt)를 실제
+ZERO 프레임(bench/zero_frame_001.npz, 500파티클) 전체로 계산.
+
+**결과 — 완전히 무죄 판결(견고함, 이 결론엔 의심의 여지 없음)**: A/B/C
+셋 다 **ESS 23.4%, Spearman 0.9979로 소수점까지 동일**. 양자화도 EDT
+근사도 격차에 조금도 기여 안 함 — 지난 세션 결론이 틀렸음.
+
+**추가 실험(D): RangeLibc 실제 예측거리(`ranges_pred`) 직접 사용** —
+march_edt를 아예 안 쓰고 zero_frame_001.npz에 있던 RangeLibc의 진짜
+계산값을 쓰면 어떻게 되는지 봄. 처음엔 (500,60) reshape로 **ESS
+63.5%와 완벽히 일치**(!)하는 것처럼 보여서 "march_edt 자체가 범인"
+이라는 결론에 거의 도달했었음. 그런데 자세히 보니 **500개 중 359개
+파티클이 60빔 전부 정확히 같은 값**(그것도 0에 가까운 값, 예:
+0.0129m)이라는 명백한 이상치를 발견 — 정상적인 라이다 스캔이라면
+방향마다 거리가 달라야 함. `(60,500).T`로 다르게 reshape하면 이 상수
+문제는 사라지지만, 이번엔 march_edt와의 상관계수가 0에 가까움(0.176
+이하) — **두 해석이 서로 모순**돼서 어느 쪽도 믿을 수 없게 됨.
+
+**🔴 근본 원인 추적 실패 — 데이터 출처 문제**: `ranges_pred`를 만든
+`ECHO_FRAME_DUMP` 임시 훅은 2026-09-02(이어서11) 세션 안에서 만들고
+측정 직후 `git checkout --`로 **이미 원복해버렸음** — 그 세션의 사고
+기록("사고 없이 깔끔하게 revert 완료")대로 로컬 전용 변경이라 흔적이
+전혀 안 남음. 정확히 어떤 배열을 어떤 순서로 저장했는지 재확인이
+불가능 — **"완벽히 일치했다"는 관측(D 변형)은 검증 안 된 데이터 위에
+세워진 것이라 확정 사실로 취급하면 안 됨**. `gen_dgen_precision_ablation.py`
+의 docstring과 D 출력 줄에 이 경고를 명시적으로 남겨둠(다음에 이 파일
+보는 사람이 또 속지 않게).
+
+**그래도 남은 유력한 단서(코드 근거는 확실함, 데이터 확증만 아직 안 됨)**:
+`~/range_libc/includes/RangeLib.h`를 직접 읽음(이건 수정 안 된 진짜
+소스라 신뢰 가능) — RangeLibc가 파티클 heading을 grid 좌표계로 바꿀 때
+`theta_grid = -theta_world + rotation_const`(`rotation_const =
+-world_angle - 3π/2`, changwon map.yaml의 origin 회전 0이라 이 값은
+π/2와 동치)라는 **부호 반전 + 90도 오프셋**을 적용함
+(`numpy_calc_range_angles`/`eval_sensor_model` 공통 로직). ECHO의
+모든 정확도 스크립트(`gen_real_frame_test.py` 등)는 지금까지 이 변환
+없이 `theta_world`를 그대로 씀. march_edt에 이 보정을 넣어 1차
+테스트하니 ESS가 23.4%→29.3%로 개선은 됐으나(방향성은 맞을 가능성)
+완전히 안 닫혔고, 정확한 부호 조합을 `ranges_pred`로 역산하려던 시도는
+위 데이터 문제 때문에 신뢰할 수 없는 결과만 나옴.
+
+**부수 확인(견고함)**: `gen_sensor_model.py`의 센서모델 파라미터
+(Z_HIT/Z_SHORT/Z_MAX/Z_RAND/SIGMA_HIT)와 수식 자체는 `~/zero/src`의
+현재 `localize.yaml`/`particle_filter.py:precompute_sensor_model()`과
+라인 단위로 완전히 일치함을 재확인 — 테이블 자체는 의심 대상에서 제외.
+
+**다음 세션 최우선(순서대로, docs/problem_statement.md에도 반영)**:
+1. `particle_filter.py`에 **검증된** 캡처 훅을 다시 추가 — 이번엔
+   실제 shape/dtype을 같이 저장하고, 캡처 직후 즉석 sanity check(파티클
+   1개의 60빔 std≠0)을 통과해야 저장하도록 만들어서 이번 같은 미검증
+   데이터 문제 재발 방지.
+2. 그 데이터로 RangeLibc 좌표변환 가설(`theta_grid = -theta_world +
+   rotation_const`)을 march_edt에 반영해 정확한 부호/오프셋 조합을
+   실측 거리 대조로 역산.
+3. 확정되면 ECHO의 모든 정확도 벤치마크 스크립트에 반영해 ESS 재계산 —
+   지금까지 보고돼온 ESS 23.4~23.5% 자체가 이 좌표변환 누락 때문이었을
+   가능성이 있어, 재계산 시 정확도 결론이 통째로 바뀔 수 있음.
+
+**이번에 건드린 파일**: `tools/gen_dgen_precision_ablation.py`(신규),
+`bench/precision_ablation_001.npz`(신규, D 값은 위 경고와 함께 참고용
+으로만 보존), `docs/problem_statement.md`(2026-09-02 추가5의 틀린 결론
+정정 + 2026-09-03 추가10 신규).
