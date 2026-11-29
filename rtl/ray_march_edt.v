@@ -50,7 +50,7 @@ module ray_march_edt #(
     wire [7:0]         y_idx = out_of_bounds ? 8'b0 : y_int[7:0];
     wire [MAP_ADDR_W-1:0] map_addr = {y_idx, x_idx};
 
-    reg map_bit_arr [0:GRID_H*(1<<PADX_W)-1];
+    reg [0:0] map_bit_arr [0:GRID_H*(1<<PADX_W)-1];   // [0:0] width required: Vivado silently ignores $readmemb on a width-less 1-bit array (Synth 8-2898)
     initial $readmemb(OCC_FILE, map_bit_arr);
     wire map_bit  = map_bit_arr[map_addr];
     wire occupied = out_of_bounds || map_bit;
